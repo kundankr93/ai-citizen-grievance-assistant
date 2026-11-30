@@ -3,6 +3,9 @@ import app from './app';
 import { env } from './config/env';
 import { pool } from './db/pool';
 import { runEscalations } from './services/escalation';
+import { connectRedis, closeRedis } from './services/cache';
+
+void connectRedis();
 
 const server = app.listen(env.port, '0.0.0.0', () => {
   console.log(`CivicConnect API listening on 0.0.0.0:${env.port}`);
@@ -25,6 +28,7 @@ async function shutdown(signal: string) {
   console.log(`${signal} received; shutting down gracefully.`);
   clearInterval(escalationTimer);
   server.close(async () => {
+    await closeRedis();
     await pool.end();
     process.exit(0);
   });

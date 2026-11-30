@@ -31,6 +31,7 @@ const defaultClientOrigin = externalHostname ? `https://${externalHostname}` : '
 
 export const env = {
   port: Number(process.env.PORT ?? 4000),
+  redisUrl: process.env.REDIS_URL ?? 'redis://localhost:6379',
   nodeEnv,
   clientOrigin: process.env.CLIENT_ORIGIN ?? defaultClientOrigin,
   databaseUrl,

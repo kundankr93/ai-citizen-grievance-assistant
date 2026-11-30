@@ -293,8 +293,12 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState('ALL');
   const [filterCategory, setFilterCategory] = useState('ALL');
+  const [complaintPage, setComplaintPage] = useState(1);
+  const [complaintPagination, setComplaintPagination] = useState({ page: 1, limit: 25, total: 0, totalPages: 0, hasNext: false, hasPrevious: false });
+  const [complaintListLoading, setComplaintListLoading] = useState(false);
   const [lastTicket, setLastTicket] = useState<{ ticket: string; aiMode: string; duplicate: string | null } | null>(null);
   const isStaff = user?.role === 'admin' || user?.role === 'officer';
 
@@ -307,10 +311,24 @@ export default function App() {
     if (!user) return;
     setLoading(true); setError('');
     try {
+      const summaryPromise = api<Summary>('/dashboard/summary');
+      const notificationPromise = api<{ notifications: Notification[] }>('/notifications');
+      const complaintPromise = page === 'complaints'
+        ? (() => {
+            const params = new URLSearchParams({ page: String(complaintPage), limit: '25' });
+            if (filterStatus !== 'ALL') params.set('status', filterStatus);
+            if (filterCategory !== 'ALL') params.set('category', filterCategory);
+            if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
+            return api<{ complaints: Complaint[]; pagination: typeof complaintPagination }>(`/complaints?${params.toString()}`);
+          })()
+        : api<{ complaints: Complaint[] }>('/complaints');
       const [summaryData, complaintData, notificationData] = await Promise.all([
-        api<Summary>('/dashboard/summary'), api<{ complaints: Complaint[] }>('/complaints'), api<{ notifications: Notification[] }>('/notifications')
+        summaryPromise, complaintPromise, notificationPromise
       ]);
       setSummary(summaryData); setComplaints(complaintData.complaints); setNotifications(notificationData.notifications);
+      if (page === 'complaints' && 'pagination' in complaintData) {
+  setComplaintPagination(complaintData.pagination as typeof complaintPagination);
+}
       if (user.role === 'admin') {
         const officerData = await api<{ officers: Officer[] }>('/users/officers'); setOfficers(officerData.officers);
       } else setOfficers([]);
@@ -318,7 +336,7 @@ export default function App() {
       setError(err instanceof Error ? err.message : 'Could not load dashboard data.');
       if (err instanceof ApiError && err.status === 401) setUser(null);
     } finally { setLoading(false); }
-  }, [user]);
+  }, [user, page, complaintPage, filterStatus, filterCategory, debouncedSearch]);
 
   useEffect(() => {
     let active = true;
@@ -326,15 +344,32 @@ export default function App() {
     return () => { active = false; };
   }, []);
   useEffect(() => { if (user) void refreshData(); }, [user, refreshData]);
+  // Debounce complaint search to avoid an API request on every keystroke.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 400);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  // Server-side complaint list pagination and filtering.
+  useEffect(() => {
+    if (!user || page !== 'complaints') return;
+    let active = true;
+    setComplaintListLoading(true);
+    const params = new URLSearchParams({ page: String(complaintPage), limit: '25' });
+    if (filterStatus !== 'ALL') params.set('status', filterStatus);
+    if (filterCategory !== 'ALL') params.set('category', filterCategory);
+    if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
+    api<{ complaints: Complaint[]; pagination: typeof complaintPagination }>(`/complaints?${params.toString()}`)
+      .then((result) => { if (active) { setComplaints(result.complaints); setComplaintPagination(result.pagination); } })
+      .catch((err) => { if (active) setError(err instanceof Error ? err.message : 'Could not load complaints.'); })
+      .finally(() => { if (active) setComplaintListLoading(false); });
+    return () => { active = false; };
+  }, [user, page, complaintPage, filterStatus, filterCategory, debouncedSearch]);
+
   // Near-real-time in-app status/notification refresh while signed in.
   useEffect(() => { if (!user) return; const timer = window.setInterval(() => { void refreshData(); }, 25_000); return () => window.clearInterval(timer); }, [user, refreshData]);
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('civicconnect-theme', theme); }, [theme]);
-  const filteredComplaints = useMemo(() => complaints.filter((complaint) => {
-    const matchesStatus = filterStatus === 'ALL' || complaint.status === filterStatus;
-    const matchesCategory = filterCategory === 'ALL' || complaint.category === filterCategory;
-    const haystack = `${complaint.ticket_id} ${complaint.title} ${complaint.description} ${complaint.area} ${complaint.category}`.toLowerCase();
-    return matchesStatus && matchesCategory && (!search.trim() || haystack.includes(search.toLowerCase()));
-  }), [complaints, filterStatus, filterCategory, search]);
+  const filteredComplaints = complaints;
 
   function exportComplaintsCsv() {
     if (!filteredComplaints.length) { notify({ title: 'Nothing to export', message: 'No complaints match the current filters.', kind: 'error' }); return; }
@@ -391,9 +426,32 @@ export default function App() {
       {error && <div className="global-error"><span>{error}</span><button onClick={() => void refreshData()}>Retry</button></div>}
       {page === 'new' ? <ComplaintForm onCancel={() => setPage('overview')} onSubmitted={onComplaintSubmitted} /> : page === 'notifications' ? <NotificationsPanel notifications={notifications} onRefresh={refreshData} notify={notify} /> : page === 'profile' ? <ProfilePanel user={user} onProfileUpdated={setUser} notify={notify} /> : page === 'settings' ? <SettingsPanel user={user} theme={theme} onThemeChange={setTheme} onOpenProfile={() => setPage('profile')} onOpenNotifications={() => setPage('notifications')} notify={notify} /> : page === 'map' ? <ComplaintMap complaints={complaints} /> : page === 'ai-quality' && user.role === 'admin' ? <AiQualityPanel complaints={complaints} onUpdated={refreshData} notify={notify} /> : page === 'complaints' ? <section className="page-content">
         <div className="page-heading heading-row"><div><span className="eyebrow">{isStaff ? 'SERVICE DESK' : 'YOUR REPORTS'}</span><h1>{isStaff ? 'Complaint management' : 'My complaints'}</h1><p>{isStaff ? 'Review reports, coordinate assignments, and move issues toward resolution.' : 'Keep track of your reports and follow every status update.'}</p></div><div className="page-heading-actions"><button className="button button-light" onClick={exportComplaintsCsv}><Download size={15}/> Export CSV</button>{user.role === 'citizen' && <button className="button button-primary" onClick={() => setPage('new')}><FilePlus2 size={16} /> New complaint</button>}</div></div>
-        <div className="filter-bar card-surface"><div className="search-field"><Search size={17} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search ticket, title, or area…" /></div><div className="filter-control"><Filter size={15} /><select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}><option value="ALL">All statuses</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="filter-control"><select value={filterCategory} onChange={(e) => setFilterCategory(e.target.value)}><option value="ALL">All categories</option>{Object.keys(categoryIcons).map((category) => <option key={category}>{category}</option>)}</select></div></div>
-        <div className="list-summary"><span>{filteredComplaints.length} {filteredComplaints.length === 1 ? 'complaint' : 'complaints'}</span><button className="text-button" onClick={() => { setSearch(''); setFilterStatus('ALL'); setFilterCategory('ALL'); }}>Clear filters</button></div>
-        <div className="complaint-list">{loading && !complaints.length ? <div className="loading-card">Loading complaints…</div> : filteredComplaints.length ? filteredComplaints.map((c) => <ComplaintCard key={c.id} complaint={c} user={user} officers={officers} onRefresh={refreshData} notify={notify} />) : <EmptyState title="No complaints found" body="Try changing the filters, or submit a new complaint if you have a civic issue to report." />}</div>
+        <div className="filter-bar card-surface"><div className="search-field"><Search size={17} /><input value={search} onChange={(e) => { setSearch(e.target.value); setComplaintPage(1); }} placeholder="Search ticket, title, or area…" /></div><div className="filter-control"><Filter size={15} /><select value={filterStatus} onChange={(e) => { setFilterStatus(e.target.value); setComplaintPage(1); }}><option value="ALL">All statuses</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="filter-control"><select value={filterCategory} onChange={(e) => { setFilterCategory(e.target.value); setComplaintPage(1); }}><option value="ALL">All categories</option>{Object.keys(categoryIcons).map((category) => <option key={category}>{category}</option>)}</select></div></div>
+        <div className="list-summary"><span>{complaintPagination.total} {complaintPagination.total === 1 ? 'complaint' : 'complaints'} · Page {complaintPagination.totalPages ? complaintPagination.page : 0} of {complaintPagination.totalPages}</span><button className="text-button" onClick={() => { setSearch(''); setFilterStatus('ALL'); setFilterCategory('ALL'); setComplaintPage(1); }}>Clear filters</button></div>
+        <div className="complaint-list">{complaintListLoading ? <div className="loading-card">Loading complaints…</div> : filteredComplaints.length ? filteredComplaints.map((c) => <ComplaintCard key={c.id} complaint={c} user={user} officers={officers} onRefresh={refreshData} notify={notify} />) : <EmptyState title="No complaints found" body="Try changing the filters, or submit a new complaint if you have a civic issue to report." />}</div>
+        {complaintPagination.totalPages > 1 && (
+  <div className="complaint-pagination">
+    <button
+      className="button button-light"
+      disabled={!complaintPagination.hasPrevious || complaintListLoading}
+      onClick={() => setComplaintPage((p) => Math.max(1, p - 1))}
+    >
+      Previous
+    </button>
+
+    <span>
+      Page {complaintPagination.page} of {complaintPagination.totalPages}
+    </span>
+
+    <button
+      className="button button-light"
+      disabled={!complaintPagination.hasNext || complaintListLoading}
+      onClick={() => setComplaintPage((p) => p + 1)}
+    >
+      Next
+    </button>
+  </div>
+)}
       </section> : <section className="page-content">
         <div className="overview-hero"><div className="hero-copy"><span className="eyebrow light-eyebrow">CIVIC SERVICE OVERVIEW</span><h1>{user.role === 'citizen' ? <>Hello, {user.fullName.split(' ')[0]} <span className="hero-wave">👋</span></> : user.role === 'admin' ? 'Community service dashboard' : 'Department work queue'}</h1><p>{user.role === 'citizen' ? 'Your voice matters. Report a local issue and follow the steps toward resolution.' : user.role === 'admin' ? 'An overview of incoming reports, service progress, and issues that need attention.' : `Review and update complaints assigned to ${user.department || 'your department'}.`}</p><div className="hero-actions"><button className="button button-white" onClick={() => user.role === 'citizen' ? setPage('new') : setPage('complaints')}>{user.role === 'citizen' ? 'Report an issue' : 'Manage complaints'} <ArrowRight size={16} /></button><span className="hero-caption"><ShieldCheck size={14} /> Human review before official action</span></div></div><div className="hero-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-center"><Waves size={51} strokeWidth={1.5} /></div><div className="art-chip chip-a"><MapPin size={14} /> Local reports</div><div className="art-chip chip-b"><CheckCircle2 size={14} /> Track progress</div></div><div className="hero-decoration"/></div>
         {lastTicket && <div className="ticket-success"><span className="success-check"><CheckCircle2 size={21} /></span><div><strong>Complaint submitted successfully</strong><p>Your ticket number is <b>{lastTicket.ticket}</b>. Save it for reference. AI mode: {lastTicket.aiMode}. {lastTicket.duplicate ? `Possible related report: ${lastTicket.duplicate}.` : ''}</p></div><button className="icon-button" onClick={() => setLastTicket(null)}><X size={16} /></button></div>}

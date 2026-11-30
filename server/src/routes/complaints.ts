@@ -11,6 +11,7 @@ import type { AuthRequest, ComplaintStatus } from '../types';
 import { STATUSES } from '../types';
 import { classifyComplaint, createEmbedding } from '../services/ai';
 import { findPossibleDuplicate, type DuplicateCandidate } from '../services/duplicates';
+import { cacheAside, invalidateCache } from '../services/cache';
 
 const router = Router();
 router.use(authenticate);
@@ -45,6 +46,12 @@ function canAccess(user: NonNullable<AuthRequest['user']>, complaint: NonNullabl
   if (user.role === 'citizen') return complaint.citizen_id === user.id;
   return complaint.assigned_officer_id === user.id || (Boolean(user.department) && complaint.assigned_department === user.department);
 }
+function normalizeQuery(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(normalizeQuery);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, normalizeQuery(item)]));
+  return value;
+}
+
 function safeComplaint(row: Record<string, any>) {
   const { embedding_json, photo_filename, password_hash, ...safe } = row;
   return { ...safe, hasPhoto: Boolean(photo_filename) };
@@ -53,6 +60,12 @@ function safeComplaint(row: Record<string, any>) {
 router.get('/', async (req, res, next) => {
   try {
     const user = (req as AuthRequest).user!;
+    const pageRaw = Number(req.query.page ?? 1);
+    const limitRaw = Number(req.query.limit ?? 100);
+    const page = Number.isInteger(pageRaw) && pageRaw >= 1 ? pageRaw : 1;
+    const limit = Number.isInteger(limitRaw) && limitRaw >= 1 ? Math.min(limitRaw, 100) : 100;
+    const offset = (page - 1) * limit;
+
     const params: unknown[] = [];
     let where = '';
     if (user.role === 'citizen') { params.push(user.id); where = 'WHERE c.citizen_id = $1'; }
@@ -68,13 +81,20 @@ router.get('/', async (req, res, next) => {
       params.push(`%${req.query.search.trim().slice(0, 100)}%`);
       where += `${where ? ' AND ' : 'WHERE '}(c.ticket_id ILIKE $${params.length} OR c.title ILIKE $${params.length} OR c.description ILIKE $${params.length} OR c.area ILIKE $${params.length})`;
     }
-    params.push(100);
-    const result = await pool.query(
-      `SELECT c.*, u.full_name AS citizen_name, o.full_name AS officer_name
-       FROM complaints c JOIN users u ON u.id = c.citizen_id LEFT JOIN users o ON o.id = c.assigned_officer_id
-       ${where} ORDER BY c.created_at DESC LIMIT $${params.length}`, params
-    );
-    res.json({ complaints: result.rows.map(safeComplaint) });
+
+    const cacheKey = `cc:complaints:list:${user.role}:${user.id}:${user.department ?? ''}:${JSON.stringify(normalizeQuery({ ...req.query, page, limit }))}`;
+    const result = await cacheAside(cacheKey, 30, async () => {
+      const countResult = await pool.query(`SELECT COUNT(*)::int AS total FROM complaints c ${where}`, params);
+      const queryParams = [...params, limit, offset];
+      const complaintsResult = await pool.query(
+        `SELECT c.*, u.full_name AS citizen_name, o.full_name AS officer_name
+         FROM complaints c JOIN users u ON u.id = c.citizen_id LEFT JOIN users o ON o.id = c.assigned_officer_id
+         ${where} ORDER BY c.created_at DESC, c.id DESC LIMIT $${queryParams.length - 1} OFFSET $${queryParams.length}`, queryParams
+      );
+      const total = Number(countResult.rows[0]?.total ?? 0);
+      return { complaints: complaintsResult.rows.map(safeComplaint), pagination: { page, limit, total, totalPages: Math.ceil(total / limit), hasNext: offset + complaintsResult.rows.length < total, hasPrevious: page > 1 } };
+    });
+    res.json(result);
   } catch (error) { next(error); }
 });
 
@@ -127,6 +147,7 @@ async function createComplaint(req: AuthRequest, res: import('express').Response
     throw error;
   } finally { client.release(); }
   const complaint = await getComplaint(id);
+  await invalidateCache(['cc:dashboard:summary:', 'cc:complaints:list:']);
   res.status(201).json({ complaint: safeComplaint(complaint!), ai: { mode: classification.mode, category: classification.category, suggestedDepartment: classification.suggestedDepartment, urgency: classification.urgency, confidence: classification.confidence, reasoning: classification.reasoning, missingInformation: classification.missingInformation, photoFindings: classification.photoFindings }, possibleDuplicate: duplicate ? { ticketId: duplicate.ticket_id, category: duplicate.category, area: duplicate.area, status: duplicate.status, similarity: Number(duplicate.similarity.toFixed(3)), method: duplicate.matchMethod } : null });
 }
 
@@ -171,6 +192,7 @@ router.patch('/:id/assign', allowRoles('admin'), async (req, res, next) => {
     await pool.query('INSERT INTO audit_logs (actor_user_id, complaint_id, action, details) VALUES ($1,$2,$3,$4)', [(req as AuthRequest).user!.id, complaint.id, 'COMPLAINT_ASSIGNED', JSON.stringify({ department, officerId: officerId ?? null })]);
     await pool.query('INSERT INTO notifications (user_id, complaint_id, title, message) VALUES ($1,$2,$3,$4)', [complaint.citizen_id, complaint.id, 'Complaint assigned', `${complaint.ticket_id} has been assigned to ${department}.`]);
     if (officerId) await pool.query('INSERT INTO notifications (user_id, complaint_id, title, message) VALUES ($1,$2,$3,$4)', [officerId, complaint.id, 'New complaint assigned', `${complaint.ticket_id} has been assigned to you.`]);
+    await invalidateCache(['cc:dashboard:summary:', 'cc:complaints:list:']);
     res.json({ complaint: safeComplaint((await getComplaint(complaint.id))!) });
   } catch (error) { next(error); }
 });
@@ -190,6 +212,7 @@ router.patch('/:id/status', allowRoles('admin', 'officer'), async (req, res, nex
     await pool.query('INSERT INTO complaint_updates (complaint_id, actor_user_id, event_type, old_status, new_status, message) VALUES ($1,$2,\'STATUS_CHANGED\',$3,$4,$5)', [complaint.id, user.id, complaint.status, status, note || `Status changed to ${status.replaceAll('_', ' ').toLowerCase()}.`]);
     await pool.query('INSERT INTO audit_logs (actor_user_id, complaint_id, action, details) VALUES ($1,$2,$3,$4)', [user.id, complaint.id, 'STATUS_CHANGED', JSON.stringify({ oldStatus: complaint.status, newStatus: status })]);
     await pool.query('INSERT INTO notifications (user_id, complaint_id, title, message) VALUES ($1,$2,$3,$4)', [complaint.citizen_id, complaint.id, 'Complaint status updated', `${complaint.ticket_id}: ${status.replaceAll('_', ' ')}.`]);
+    await invalidateCache(['cc:dashboard:summary:', 'cc:complaints:list:']);
     res.json({ complaint: safeComplaint((await getComplaint(complaint.id))!) });
   } catch (error) { next(error); }
 });
@@ -209,6 +232,7 @@ router.post('/:id/comments', async (req, res, next) => {
     } else {
       await pool.query('INSERT INTO notifications (user_id, complaint_id, title, message) VALUES ($1,$2,$3,$4)', [complaint.citizen_id, complaint.id, 'Complaint update added', `${complaint.ticket_id}: a staff member added an update.`]);
     }
+    await invalidateCache(['cc:complaints:list:']);
     res.status(201).json({ ok: true });
   } catch (error) { next(error); }
 });

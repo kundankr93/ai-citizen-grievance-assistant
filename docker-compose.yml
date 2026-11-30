@@ -1,4 +1,11 @@
 services:
+  redis:
+    image: redis:7-alpine
+    container_name: civicconnect-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
   postgres:
     image: postgres:16-alpine
     container_name: civicconnect-postgres
