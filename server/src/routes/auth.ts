@@ -47,9 +47,7 @@ function publicUser(row: {
   };
 }
 
-// PUBLIC REGISTRATION
-// Every publicly registered account is ALWAYS a citizen.
-// Never accept a role from the request body.
+// Public registration always creates a citizen account.
 router.post('/register', async (req, res, next) => {
   try {
     const parsed = registerSchema.safeParse(req.body);
@@ -63,7 +61,6 @@ router.post('/register', async (req, res, next) => {
     }
 
     const { fullName, email, password, ward } = parsed.data;
-
     const passwordHash = await bcrypt.hash(password, 12);
 
     const result = await pool.query(
@@ -81,10 +78,9 @@ router.post('/register', async (req, res, next) => {
     );
 
     const user = publicUser(result.rows[0]);
+    const token = issueSession(res, user);
 
-    issueSession(res, user);
-
-    res.status(201).json({ user });
+    res.status(201).json({ user, token });
   } catch (error) {
     if (
       error &&
@@ -102,7 +98,7 @@ router.post('/register', async (req, res, next) => {
   }
 });
 
-// LOGIN
+// Login works for citizens, officers and administrators.
 router.post('/login', async (req, res, next) => {
   try {
     const parsed = credentialsSchema.safeParse(req.body);
@@ -114,16 +110,27 @@ router.post('/login', async (req, res, next) => {
       return;
     }
 
+    const email = parsed.data.email.toLowerCase();
+
     const result = await pool.query(
       `SELECT id, full_name, email, password_hash,
               role, department, ward
        FROM users
-       WHERE email = lower($1)`,
-      [parsed.data.email]
+       WHERE lower(email) = $1
+       LIMIT 1`,
+      [email]
     );
 
     const row = result.rows[0] as
-      | (Record<string, unknown> & { password_hash: string })
+      | {
+          id: string;
+          full_name: string;
+          email: string;
+          password_hash: string;
+          role: UserRole;
+          department: string | null;
+          ward: string | null;
+        }
       | undefined;
 
     if (
@@ -136,17 +143,16 @@ router.post('/login', async (req, res, next) => {
       return;
     }
 
-    const user = publicUser(row as never);
+    const user = publicUser(row);
+    const token = issueSession(res, user);
 
-    issueSession(res, user);
-
-    res.json({ user });
+    res.json({ user, token });
   } catch (error) {
     next(error);
   }
 });
 
-// PROFILE UPDATE
+// Update the current user's profile.
 const profileSchema = z.object({
   fullName: z.string().trim().min(2).max(100),
   email: z.string().trim().email().max(254),
@@ -177,7 +183,6 @@ router.patch('/me', authenticate, async (req: AuthRequest, res, next) => {
 
     if (!result.rows[0]) {
       clearSession(res);
-
       res.status(401).json({
         error: 'Your account could not be found. Please sign in again.'
       });
@@ -185,10 +190,9 @@ router.patch('/me', authenticate, async (req: AuthRequest, res, next) => {
     }
 
     const user = publicUser(result.rows[0]);
+    const token = issueSession(res, user);
 
-    issueSession(res, user);
-
-    res.json({ user });
+    res.json({ user, token });
   } catch (error) {
     if (
       error &&
@@ -206,7 +210,7 @@ router.patch('/me', authenticate, async (req: AuthRequest, res, next) => {
   }
 });
 
-// CHANGE PASSWORD
+// Change password.
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(8).max(128),
   newPassword: z.string().min(10).max(128)
@@ -239,7 +243,6 @@ router.post(
 
       if (!row) {
         clearSession(res);
-
         res.status(401).json({
           error: 'Your account could not be found. Please sign in again.'
         });
@@ -280,10 +283,11 @@ router.post(
         [userId, passwordHash]
       );
 
-      issueSession(res, req.user!);
+      const token = issueSession(res, req.user!);
 
       res.json({
         ok: true,
+        token,
         message: 'Password changed successfully.'
       });
     } catch (error) {
@@ -292,13 +296,13 @@ router.post(
   }
 );
 
-// LOGOUT
+// Logout.
 router.post('/logout', (_req, res) => {
   clearSession(res);
   res.json({ ok: true });
 });
 
-// CURRENT USER
+// Get the currently authenticated user.
 router.get('/me', authenticate, (req: AuthRequest, res) => {
   res.json({ user: req.user });
 });
