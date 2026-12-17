@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     buildCommand: npm ci --include=dev --prefix server && npm ci --include=dev --prefix client && npm run build --prefix server && npm run build --prefix client
-    # Apply the idempotent schema, then start the API. Never seed demo users on production.
+    # TEMPORARY: after the first successful deploy, restore the original startCommand from render.yaml.restore.
     startCommand: npm run db:migrate --prefix server && npm start --prefix server
     healthCheckPath: /api/health
     envVars:
@@ -16,9 +16,8 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false
-      # Render services should use the database Internal URL (same region); internal TLS is not required.
       - key: DATABASE_SSL
-        value: "false"
+        value: "true"
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
@@ -33,3 +32,4 @@ services:
         value: "72"
       - key: SLA_LOW_HOURS
         value: "120"
+
