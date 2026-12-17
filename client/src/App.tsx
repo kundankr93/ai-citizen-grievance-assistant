@@ -34,51 +34,152 @@ function initials(value: string) { return value.split(/\s+/).map((part) => part[
 function AuthScreen({ onLogin }: { onLogin: (user: User) => void }) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('citizen@civicconnect.demo');
-  const [password, setPassword] = useState('Demo@12345');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [ward, setWard] = useState('Ward 12');
+  const [ward, setWard] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  async function submit(event: React.FormEvent) {
-    event.preventDefault(); setBusy(true); setError('');
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+
     try {
       const result = await api<{ user: User }>(`/auth/${mode}`, {
-        method: 'POST', body: JSON.stringify(mode === 'login' ? { email, password } : { fullName, email, password, ward })
+        method: 'POST',
+        body: JSON.stringify(
+          mode === 'login'
+            ? { email: email.trim(), password }
+            : { fullName: fullName.trim(), email: email.trim(), password, ward: ward.trim() || null }
+        )
       });
       onLogin(result.user);
-    } catch (err) { setError(err instanceof Error ? err.message : 'Unable to sign in.'); }
-    finally { setBusy(false); }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
+    } finally {
+      setBusy(false);
+    }
   }
-  const demoAccounts = [
-    { label: 'Citizen', email: 'citizen@civicconnect.demo' },
-    { label: 'Admin', email: 'admin@civicconnect.demo' },
-    { label: 'Water officer', email: 'officer.water@civicconnect.demo' },
-    { label: 'Roads officer', email: 'officer.roads@civicconnect.demo' }
-  ];
+
+  function switchMode() {
+    setMode((current) => current === 'login' ? 'register' : 'login');
+    setFullName('');
+    setEmail('');
+    setPassword('');
+    setWard('');
+    setShowPassword(false);
+    setError('');
+  }
+
   return <div className="auth-screen">
     <div className="auth-left">
       <div className="brand brand-light"><span className="brand-mark"><Waves size={22} /></span><span>CivicConnect <b>AI</b></span></div>
-      <div className="auth-hero-copy"><span className="eyebrow light-eyebrow">CIVIC SERVICES, MADE CLEARER</span><h1>Small reports.<br /><span>Meaningful change.</span></h1><p>One place to report local issues, follow their progress, and help your community move forward.</p>
-        <div className="auth-mini-stats"><div><strong>01</strong><span>Report a problem</span></div><div><strong>02</strong><span>Track progress</span></div><div><strong>03</strong><span>See the outcome</span></div></div>
+      <div className="auth-hero-copy">
+        <span className="eyebrow light-eyebrow">CIVIC SERVICES, MADE CLEARER</span>
+        <h1>Small reports.<br /><span>Meaningful change.</span></h1>
+        <p>One place to report local issues, follow their progress, and help your community move forward.</p>
+        <div className="auth-mini-stats">
+          <div><strong>01</strong><span>Report a problem</span></div>
+          <div><strong>02</strong><span>Track progress</span></div>
+          <div><strong>03</strong><span>See the outcome</span></div>
+        </div>
       </div>
       <div className="auth-left-footer"><ShieldCheck size={16} /> A civic-tech prototype · Not connected to a government system</div>
     </div>
-    <div className="auth-right"><div className="auth-form-wrap">
-      <div className="mobile-brand brand"><span className="brand-mark"><Waves size={22} /></span><span>CivicConnect <b>AI</b></span></div>
-      <span className="eyebrow">WELCOME TO CIVICCONNECT</span><h2>{mode === 'login' ? 'Sign in to your account' : 'Create your citizen account'}</h2><p className="muted">{mode === 'login' ? 'Use a demo account or sign in with your registered email.' : 'Create an account to raise and track complaints.'}</p>
-      <form onSubmit={submit} className="auth-form">
-        {mode === 'register' && <label>Full name<input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your full name" minLength={2} required /></label>}
-        <label>Email address<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" required /></label>
-        <label>Password<div className="password-input-wrap"><input type={showPassword ? 'text' : 'password'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(e) => setPassword(e.target.value)} minLength={8} required /><button type="button" className="password-visibility" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={15} /> : <Eye size={15} />}</button></div></label>
-        {mode === 'register' && <label>Ward / area <span className="optional">Optional</span><input value={ward} onChange={(e) => setWard(e.target.value)} placeholder="e.g. Ward 12" /></label>}
-        {error && <div className="error-banner">{error}</div>}
-        <button className="button button-primary auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'} <ArrowRight size={17} /></button>
-      </form>
-      <div className="auth-switch">{mode === 'login' ? 'New to CivicConnect?' : 'Already have an account?'} <button onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}>{mode === 'login' ? 'Create an account' : 'Sign in'}</button></div>
-      <div className="demo-box"><div className="demo-box-heading"><span className="demo-dot" /> Demo access <span className="demo-password">Password: Demo@12345</span></div><div className="demo-account-grid">{demoAccounts.map((account) => <button key={account.email} type="button" className={`demo-account ${email === account.email ? 'active' : ''}`} onClick={() => { setMode('login'); setEmail(account.email); setPassword('Demo@12345'); setError(''); }}><span className="demo-avatar">{initials(account.label)}</span><span><strong>{account.label}</strong><small>{account.email}</small></span><ArrowRight size={14} /></button>)}</div><p className="tiny-muted">Demo accounts work after you run database migrations and seeding.</p></div>
-      <p className="legal-note">By continuing, you understand that AI suggestions may be incorrect and require human review.</p>
-    </div></div>
+
+    <div className="auth-right">
+      <div className="auth-form-wrap">
+        <div className="mobile-brand brand"><span className="brand-mark"><Waves size={22} /></span><span>CivicConnect <b>AI</b></span></div>
+        <span className="eyebrow">WELCOME TO CIVICCONNECT</span>
+        <h2>{mode === 'login' ? 'Sign in to your account' : 'Create your citizen account'}</h2>
+        <p className="muted">
+          {mode === 'login'
+            ? 'Sign in using your registered email address.'
+            : 'Create an account to raise and track complaints.'}
+        </p>
+
+        <form onSubmit={submit} className="auth-form">
+          {mode === 'register' && (
+            <label>
+              Full name
+              <input
+                value={fullName}
+                onChange={(event) => setFullName(event.target.value)}
+                placeholder="Your full name"
+                minLength={2}
+                autoComplete="name"
+                required
+              />
+            </label>
+          )}
+
+          <label>
+            Email address
+            <input
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="you@example.com"
+              required
+            />
+          </label>
+
+          <label>
+            Password
+            <div className="password-input-wrap">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                minLength={mode === 'register' ? 8 : undefined}
+                required
+              />
+              <button
+                type="button"
+                className="password-visibility"
+                onClick={() => setShowPassword((visible) => !visible)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+          </label>
+
+          {mode === 'register' && (
+            <label>
+              Ward / area <span className="optional">Optional</span>
+              <input
+                value={ward}
+                onChange={(event) => setWard(event.target.value)}
+                placeholder="e.g. Ward 12"
+              />
+            </label>
+          )}
+
+          {error && <div className="error-banner" role="alert">{error}</div>}
+
+          <button className="button button-primary auth-submit" disabled={busy}>
+            {busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
+            <ArrowRight size={17} />
+          </button>
+        </form>
+
+        <div className="auth-switch">
+          {mode === 'login' ? 'New to CivicConnect?' : 'Already have an account?'}{' '}
+          <button type="button" onClick={switchMode}>
+            {mode === 'login' ? 'Create an account' : 'Sign in'}
+          </button>
+        </div>
+
+        <p className="legal-note">
+          By continuing, you understand that AI suggestions may be incorrect and require human review.
+        </p>
+      </div>
+    </div>
   </div>;
 }
 
