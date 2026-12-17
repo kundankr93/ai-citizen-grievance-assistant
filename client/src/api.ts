@@ -1,4 +1,6 @@
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '');
+
 export class ApiError extends Error {
   status: number;
 
@@ -7,8 +9,6 @@ export class ApiError extends Error {
     this.status = status;
   }
 }
-
-const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
 export async function api<T>(
   path: string,
@@ -24,11 +24,16 @@ export async function api<T>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(`${API_BASE_URL}/api${path}`, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+
+  const response = await fetch(
+    `${API_BASE_URL}/api${normalizedPath}`,
+    {
+      ...options,
+      headers,
+      credentials: 'include'
+    }
+  );
 
   const payload = await response.json().catch(() => ({})) as {
     error?: string;

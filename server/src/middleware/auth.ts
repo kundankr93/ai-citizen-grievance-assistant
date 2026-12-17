@@ -7,19 +7,21 @@ import type { AuthRequest, UserPayload, UserRole } from '../types';
 const COOKIE_NAME = 'civicconnect_session';
 export { COOKIE_NAME };
 
+const sessionCookieOptions = {
+  httpOnly: true,
+  secure: env.cookieSecure,
+  sameSite: 'none' as const,
+  maxAge: 8 * 60 * 60 * 1000,
+  path: '/'
+};
+
 export function issueSession(res: Response, user: UserPayload): void {
   const token = jwt.sign(user, env.jwtSecret, {
     expiresIn: '8h',
     issuer: 'civicconnect-ai'
   });
 
-  res.cookie(COOKIE_NAME, token, {
-    httpOnly: true,
-    secure: env.cookieSecure,
-    sameSite: 'none',
-    maxAge: 8 * 60 * 60 * 1000,
-    path: '/'
-  });
+  res.cookie(COOKIE_NAME, token, sessionCookieOptions);
 }
 
 export function clearSession(res: Response): void {
@@ -53,7 +55,6 @@ export function authenticate(
     next();
   } catch {
     clearSession(res);
-
     res.status(401).json({
       error: 'Your session has expired. Please sign in again.'
     });
